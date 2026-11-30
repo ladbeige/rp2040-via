@@ -10,7 +10,21 @@ Copy or clone this folder into `~/.claude/skills/rp2040-via`, then ask Claude so
 
 > make my RP2040 macro pad work with VIA
 
-## Use the script directly
+## Fast path: universal firmware (any wiring, any layout)
+
+One firmware for every RP2040 board. It scans every pin against every other pin and against ground, so direct pins, COL2ROW, ROW2COL and diode-less boards all work, and you don't need to know your pins.
+
+```
+python scripts/rp2040via.py universal --out out          # build once, flash it
+# every key now types "<row> <col>": press each key once, left to right, top to bottom, save the lines to keys.txt
+python scripts/rp2040via.py layout --name "My Board" --preset 60_ansi --positions keys.txt --out out
+```
+
+Presets: `60_ansi`, `65_ansi`, `75_ansi`, `tkl_ansi`, `full_ansi`, `numpad`. You can also use `--kle file.json` (any layout from keyboard-layout-editor.com) or `--grid 1x5`. `layout` writes the VIA definition (`<name>_via.json`, which loads in the Design tab) and builds `rp2040via_universal_<name>.uf2` with a QWERTY keymap from the legends built in. Flash that, load the JSON, and remap the rest in VIA.
+
+Status: the any-to-any scan is tested on hardware (5-switch pedal on a Waveshare RP2040-Tiny). The built-in legend keymap and the 60–100% presets compile but are not yet tested on a real board. GP23–25 are skipped (Pico internals). Reports welcome.
+
+## Use the script directly (per-board firmware)
 
 Requirements:
 
