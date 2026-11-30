@@ -18,6 +18,25 @@ py scripts/rp2040via.py --qmk-home <qmk_firmware> check
   `git clone --depth 1 https://github.com/qmk/qmk_firmware <new>` then `git -C <new> submodule update --init --recursive --depth 1`.
 - Elsewhere: the `qmk` CLI on PATH.
 
+## Fast path: universal firmware (any wiring, any layout, no pins needed)
+
+One `.uf2` works on every RP2040 board. It scans every pin against every other pin and against ground, so direct wiring, COL2ROW, ROW2COL and even diode-less boards all work without configuration.
+
+1. Build it once: `py scripts/rp2040via.py --qmk-home <qmk> universal --out <dir>`. Flash it (step 4).
+2. Every key starts as **POS**: pressing it types `<row> <col>`. Have the user open Notepad and **press every key once, in layout order: left to right, top to bottom**. Save the lines to a text file.
+3. Make the VIA files:
+   `py scripts/rp2040via.py layout --name "<Name>" --preset 60_ansi --positions keys.txt --out <dir>`
+   - Presets: `60_ansi`, `65_ansi`, `75_ansi`, `tkl_ansi`, `full_ansi`, `numpad`.
+   - `--kle file.json` takes any layout from keyboard-layout-editor.com (Download JSON).
+   - `--grid 1x5` makes a plain macro pad or pedal layout.
+
+   The key order in the layout must match the order the keys were pressed.
+4. In VIA, load `<name>_via.json` in the Design tab and authorize the device. Then on the **Configure → Save + Load** tab, click **Load** and pick `<name>_keymap.layout.json`. That sets every key from its legend (QWERTY, F-keys, nav, numpad). Fn becomes MO(1).
+
+Limits: GP23, GP24 and GP25 are skipped (Pico internals), and pins that read low at power-up are ignored. Use the per-board path below if a board needs those pins, encoders, RGB or a split.
+
+## Per-board firmware
+
 ## 2. Find the pins
 
 Existing configs (KMK `pog.json`/`code.py`, old QMK `info.json`, ZMK overlays) are hints only: **wiring is often redone, and old configs go stale.** For direct-wired boards (each switch between a GPIO and GND), confirm with the pin test:

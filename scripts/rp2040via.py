@@ -171,6 +171,357 @@ def cmd_pintest(a):
     print(f"\nFlash {uf2.name}, open a text editor, press each key once with Enter after it.")
 
 
+MATRIXTEST_C = r"""// Matrix finder: drive each pin low in turn, see which others follow.
+// Prints "<driven> <read>" + Enter for each new connection (one key at a time).
+#include QMK_KEYBOARD_H
+#include "matrix.h"
+
+static const pin_t pins[] = { PIN_LIST };
+#define NP (sizeof(pins) / sizeof(pins[0]))
+static uint32_t seen[NP];      // connections already reported
+static uint32_t last[NP];      // previous scan, for a 2-scan debounce
+static uint32_t gnd_seen;      // pins tied straight to ground
+static uint16_t queue[64];
+static uint8_t qh, qt;
+
+static void push(uint8_t d, uint8_t r) {
+    uint8_t n = (uint8_t)((qh + 1) & 63);
+    if (n != qt) { queue[qh] = (uint16_t)((d << 8) | r); qh = n; }
+}
+
+void matrix_init_custom(void) {
+    for (uint8_t i = 0; i < NP; i++) gpio_set_pin_input_high(pins[i]);
+}
+
+bool matrix_scan_custom(matrix_row_t current_matrix[]) {
+    uint32_t gnd = 0;
+    for (uint8_t j = 0; j < NP; j++) if (!gpio_read_pin(pins[j])) gnd |= 1UL << j;
+    for (uint8_t j = 0; j < NP; j++)
+        if ((gnd & (1UL << j)) && !(gnd_seen & (1UL << j))) { gnd_seen |= 1UL << j; push(j, 255); }
+    for (uint8_t i = 0; i < NP; i++) {
+        if (gnd & (1UL << i)) continue;
+        gpio_set_pin_output(pins[i]);
+        gpio_write_pin_low(pins[i]);
+        wait_us(30);
+        uint32_t now = 0;
+        for (uint8_t j = 0; j < NP; j++)
+            if (j != i && !(gnd & (1UL << j)) && !gpio_read_pin(pins[j])) now |= 1UL << j;
+        gpio_set_pin_input_high(pins[i]);
+        wait_us(30);
+        uint32_t stable = now & last[i];
+        uint32_t fresh = stable & ~seen[i];
+        for (uint8_t j = 0; j < NP; j++) if (fresh & (1UL << j)) push(i, j);
+        seen[i] = (seen[i] | stable) & now;  // forget on release so a key can be re-reported
+        last[i] = now;
+    }
+    current_matrix[0] = 0;
+    return false;
+}
+
+static void send_num(uint8_t v) {
+    char b[4]; uint8_t n = 0;
+    if (v >= 10) b[n++] = (char)('0' + v / 10);
+    b[n++] = (char)('0' + v % 10); b[n] = 0;
+    send_string(b);
+}
+
+void housekeeping_task_user(void) {
+    if (qt == qh) return;
+    uint16_t e = queue[qt]; qt = (uint8_t)((qt + 1) & 63);
+    static const uint8_t gp[] = { GP_NUMS };
+    uint8_t d = e >> 8, r = e & 0xFF;
+    send_num(gp[d]);
+    if (r == 255) send_string(" g\n"); else { send_string(" "); send_num(gp[r]); send_string("\n"); }
+}
+"""
+
+
+def cmd_matrixtest(a):
+    home = qmk_home(a.qmk_home)
+    nums = [int(p[2:]) for p in parse_pins(a.pins)] if a.pins else TEST_PINS
+    kb = f"{slug(a.maker)}/matrixtest"
+    d = home / "keyboards" / slug(a.maker) / "matrixtest"
+    vid, _ = default_ids(a.maker, "matrixtest")
+    kbj = json.loads(keyboard_json(a.maker, "RP2040 matrix test", vid, "0x7E58",
+                                   {"custom_lite": True}, [{"matrix": [0, 0], "x": 0, "y": 0}]))
+    kbj["matrix_size"] = {"rows": 1, "cols": 1}
+    kbj["features"] = {"extrakey": False, "mousekey": False}
+    kbj.pop("bootmagic")
+    write(d / "keyboard.json", json.dumps(kbj, indent=4) + "\n")
+    write(d / "config.h", CONFIG_H)
+    write(d / "rules.mk", "SRC += matrix.c\n")
+    write(d / "matrix.c", MATRIXTEST_C.replace("PIN_LIST", ", ".join(f"GP{n}" for n in nums))
+          .replace("GP_NUMS", ", ".join(str(n) for n in nums)))
+    write(d / "keymaps" / "default" / "keymap.c",
+          "#include QMK_KEYBOARD_H\n\nconst uint16_t PROGMEM keymaps[][MATRIX_ROWS][MATRIX_COLS] = {\n"
+          "    [0] = LAYOUT(KC_NO)\n};\n")
+    uf2 = compile_kb(home, kb, "default", Path(a.out))
+    print(f"\nFlash {uf2.name} (BOOT button / double-tap reset), open a text editor, press keys ONE AT A TIME.")
+    print("Each key types '<driven pin> <read pin>'. A line like '5 g' means GP5 is wired to ground (direct switch).")
+    print("Save the output to a file and run:  matrixparse <file>")
+
+
+def cmd_matrixparse(a):
+    text = Path(a.file).read_text(errors="replace") if a.file != "-" else sys.stdin.read()
+    pairs, gnd = [], []
+    for line in text.splitlines():
+        m = re.fullmatch(r"\s*(\d+)\s+(\d+|g)\s*", line)
+        if not m:
+            continue
+        if m.group(2) == "g":
+            gnd.append(int(m.group(1)))
+        else:
+            pairs.append((int(m.group(1)), int(m.group(2))))
+    if gnd:
+        print(f"Direct-to-ground pins (direct wiring): {', '.join(f'GP{p}' for p in dict.fromkeys(gnd))}")
+    if not pairs:
+        if not gnd:
+            die("no '<pin> <pin>' lines found")
+        return
+    uniq = list(dict.fromkeys(pairs))
+    both = {(d, r) for d, r in uniq if (r, d) in uniq}
+    if both:
+        print("WARNING: some keys conduct both ways, so there's no diode on them (ghosting likely):",
+              ", ".join(f"GP{d}-GP{r}" for d, r in sorted(both) if d < r))
+    driven = list(dict.fromkeys(d for d, _ in uniq if (d, _) not in both))
+    read = list(dict.fromkeys(r for _, r in uniq if (_, r) not in both))
+    clash = set(driven) & set(read)
+    if clash:
+        print(f"WARNING: pins seen as both row and column: {sorted(clash)}. Check for shorts or missing diodes.")
+    rows, cols = sorted(set(driven)), sorted(set(read))
+    print(f"rows (driven, {len(rows)}): {','.join(f'GP{p}' for p in rows)}")
+    print(f"cols (read,   {len(cols)}): {','.join(f'GP{p}' for p in cols)}")
+    print("diode: COL2ROW  (QMK drives rows low; this matches how the test drove them)")
+    order = [(rows.index(d), cols.index(r)) for d, r in uniq if d in rows and r in cols]
+    missing = len(rows) * len(cols) - len(set(order))
+    print(f"keys found: {len(set(order))} of {len(rows) * len(cols)} matrix positions"
+          + (f" ({missing} empty or not pressed yet)" if missing else ""))
+    print(f"\nnext:  make --maker <maker> --name <name> --rows {','.join(f'GP{p}' for p in rows)} "
+          f"--cols {','.join(f'GP{p}' for p in cols)} --diode COL2ROW")
+
+
+# ---------------------------------------------------------------- universal firmware
+# Any-to-any scan: row = driven pin (0..29), col = read pin (0..29) or 30 = wired to ground.
+# Works for direct pins, COL2ROW, ROW2COL, even diode-less, with no configuration.
+UNI_VID, UNI_PID = "0x5250", "0x5649"   # "RP" "VI"
+UNI_ROWS, UNI_COLS = 30, 31
+UNI_SKIP = [23, 24, 25]  # Pico-internal (SMPS mode, VBUS sense, LED); rarely broken out
+
+UNI_MATRIX_C = r"""#include QMK_KEYBOARD_H
+#include "matrix.h"
+
+#define NPINS 30
+#define GND_COL 30
+static const pin_t pin_of[NPINS] = { GP0, GP1, GP2, GP3, GP4, GP5, GP6, GP7, GP8, GP9, GP10, GP11, GP12, GP13, GP14,
+    GP15, GP16, GP17, GP18, GP19, GP20, GP21, GP22, GP23, GP24, GP25, GP26, GP27, GP28, GP29 };
+static uint32_t active;  // pins we scan
+
+void matrix_init_custom(void) {
+    active = 0x3FFFFFFFUL & ~(SKIP_MASK);
+    for (uint8_t i = 0; i < NPINS; i++) if (active & (1UL << i)) gpio_set_pin_input_high(pin_of[i]);
+    wait_ms(20);
+    // anything already low at power-up is not a switch (pull-down, LED, analog): leave it alone
+    for (uint8_t i = 0; i < NPINS; i++) if ((active & (1UL << i)) && !gpio_read_pin(pin_of[i])) active &= ~(1UL << i);
+}
+
+static inline uint32_t read_low(void) {
+    uint32_t low = 0;
+    for (uint8_t j = 0; j < NPINS; j++) if ((active & (1UL << j)) && !gpio_read_pin(pin_of[j])) low |= 1UL << j;
+    return low;
+}
+
+bool matrix_scan_custom(matrix_row_t m[]) {
+    matrix_row_t next[NPINS] = {0};
+    uint32_t gnd = read_low();
+    for (uint8_t j = 0; j < NPINS; j++) if (gnd & (1UL << j)) next[j] |= (matrix_row_t)1 << GND_COL;
+    for (uint8_t i = 0; i < NPINS; i++) {
+        if (!(active & (1UL << i)) || (gnd & (1UL << i))) continue;
+        gpio_set_pin_output(pin_of[i]);
+        gpio_write_pin_low(pin_of[i]);
+        wait_us(10);
+        next[i] |= read_low() & ~gnd & ~(1UL << i);
+        gpio_set_pin_input_high(pin_of[i]);
+        wait_us(10);
+    }
+    // no diode: the switch conducts both ways; keep only the lower-pin-driven position
+    for (uint8_t i = 0; i < NPINS; i++)
+        for (uint8_t j = 0; j < i; j++)
+            if ((next[i] & (1UL << j)) && (next[j] & (1UL << i))) next[i] &= ~(1UL << j);
+    bool changed = false;
+    for (uint8_t i = 0; i < NPINS; i++) if (m[i] != next[i]) { m[i] = next[i]; changed = true; }
+    return changed;
+}
+"""
+
+UNI_KEYMAP_C = r"""#include QMK_KEYBOARD_H
+
+// Every position starts as POS: pressing it types "<row> <col>" so you can map your layout.
+// Remap them in VIA; POS is under Custom in VIA's keycode list.
+#define POS QK_KB_0
+const uint16_t PROGMEM keymaps[][MATRIX_ROWS][MATRIX_COLS] = {
+    [0] = { [0 ... MATRIX_ROWS - 1] = { [0 ... MATRIX_COLS - 1] = POS } },
+    [1] = { [0 ... MATRIX_ROWS - 1] = { [0 ... MATRIX_COLS - 1] = KC_TRNS } },
+    [2] = { [0 ... MATRIX_ROWS - 1] = { [0 ... MATRIX_COLS - 1] = KC_TRNS } },
+    [3] = { [0 ... MATRIX_ROWS - 1] = { [0 ... MATRIX_COLS - 1] = KC_TRNS } },
+};
+
+static void send_num(uint8_t v) {
+    char b[3]; uint8_t n = 0;
+    if (v >= 10) b[n++] = (char)('0' + v / 10);
+    b[n++] = (char)('0' + v % 10); b[n] = 0;
+    send_string(b);
+}
+
+bool process_record_user(uint16_t keycode, keyrecord_t *record) {
+    if (keycode == POS) {
+        if (record->event.pressed) {
+            send_num(record->event.key.row);
+            send_string(" ");
+            send_num(record->event.key.col);
+            send_string("\n");
+        }
+        return false;
+    }
+    return true;
+}
+"""
+
+UNI_CONFIG_H = CONFIG_H + """
+// 30x31 any-to-any matrix x 4 layers needs ~7.5 KB of keymap storage
+#define WEAR_LEVELING_BACKING_SIZE 32768
+#define WEAR_LEVELING_LOGICAL_SIZE 16384
+#define DYNAMIC_KEYMAP_LAYER_COUNT 4
+"""
+
+
+def cmd_universal(a):
+    home = qmk_home(a.qmk_home)
+    d = home / "keyboards" / "rp2040via" / "universal"
+    layout = [{"matrix": [0, 0], "x": 0, "y": 0}]
+    kbj = json.loads(keyboard_json("rp2040-via", "RP2040 Universal", UNI_VID, UNI_PID,
+                                   {"custom_lite": True}, layout))
+    kbj["matrix_size"] = {"rows": UNI_ROWS, "cols": UNI_COLS}
+    kbj.pop("bootmagic")
+    kbj["features"].pop("bootmagic")
+    write(d / "keyboard.json", json.dumps(kbj, indent=4) + "\n")
+    write(d / "config.h", UNI_CONFIG_H)
+    write(d / "rules.mk", "SRC += matrix.c\n")
+    mask = " | ".join(f"(1UL << {p})" for p in UNI_SKIP) or "0"
+    write(d / "matrix.c", UNI_MATRIX_C.replace("SKIP_MASK", mask))
+    write(d / "keymaps" / "via" / "keymap.c", UNI_KEYMAP_C)
+    write(d / "keymaps" / "via" / "rules.mk", "VIA_ENABLE = yes\n")
+    compile_kb(home, "rp2040via/universal", "via", Path(a.out))
+
+
+# ---------------------------------------------------------------- layout -> VIA json
+LEGEND_KC = {
+    "esc": "KC_ESC", "`": "KC_GRV", "-": "KC_MINS", "=": "KC_EQL", "backspace": "KC_BSPC", "tab": "KC_TAB",
+    "[": "KC_LBRC", "]": "KC_RBRC", "\\": "KC_BSLS", "caps": "KC_CAPS", ";": "KC_SCLN", "'": "KC_QUOT",
+    "enter": "KC_ENT", "shift": "KC_LSFT", ",": "KC_COMM", ".": "KC_DOT", "/": "KC_SLSH", "ctrl": "KC_LCTL",
+    "win": "KC_LGUI", "alt": "KC_LALT", "space": "KC_SPC", "menu": "KC_APP", "fn": "MO(1)", "ins": "KC_INS",
+    "home": "KC_HOME", "pgup": "KC_PGUP", "del": "KC_DEL", "end": "KC_END", "pgdn": "KC_PGDN", "up": "KC_UP",
+    "left": "KC_LEFT", "down": "KC_DOWN", "right": "KC_RGHT", "prtsc": "KC_PSCR", "scrlk": "KC_SCRL",
+    "pause": "KC_PAUS", "numlk": "KC_NUM", "num/": "KC_PSLS", "num*": "KC_PAST", "num-": "KC_PMNS",
+    "num+": "KC_PPLS", "num.": "KC_PDOT", "numenter": "KC_PENT",
+}
+RIGHT_MODS = {"KC_LSFT": "KC_RSFT", "KC_LCTL": "KC_RCTL", "KC_LGUI": "KC_RGUI", "KC_LALT": "KC_RALT"}
+
+
+def legend_to_kc(legend):
+    s = legend.split("\n")[0].strip().lower()
+    if len(s) == 1 and s.isalpha():
+        return f"KC_{s.upper()}"
+    if len(s) == 1 and s.isdigit():
+        return f"KC_{s}"
+    if re.fullmatch(r"f([1-9]|1[0-9]|2[0-4])", s):
+        return f"KC_{s.upper()}"
+    if re.fullmatch(r"num[0-9]", s):
+        return f"KC_P{s[3]}"
+    return LEGEND_KC.get(s, "KC_NO")
+
+
+def load_kle(path):
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    return [row for row in data if isinstance(row, list)]
+
+
+def grid_kle(rows, cols):
+    return [[f"{r * cols + c + 1}" for c in range(cols)] for r in range(rows)]
+
+
+def cmd_layout(a):
+    if a.preset:
+        kle = load_kle(Path(__file__).resolve().parent.parent / "presets" / f"{a.preset}.json")
+    elif a.kle:
+        kle = load_kle(a.kle)
+    elif a.grid:
+        m = re.fullmatch(r"(\d+)x(\d+)", a.grid)
+        if not m:
+            die("--grid ROWSxCOLS, e.g. 3x4")
+        kle = grid_kle(int(m.group(1)), int(m.group(2)))
+    else:
+        die("give --preset, --kle or --grid")
+    legends = [k for row in kle for k in row if isinstance(k, str)]
+
+    # positions typed by the universal firmware, one line per key in layout order
+    pos = []
+    for line in Path(a.positions).read_text(errors="replace").splitlines():
+        m = re.fullmatch(r"\s*(\d+)\s+(\d+)\s*", line)
+        if m:
+            pos.append((int(m.group(1)), int(m.group(2))))
+    if len(pos) != len(legends):
+        die(f"layout has {len(legends)} keys but {len(pos)} position lines were typed. "
+            "Press every key once, in order (left to right, top to bottom); use Enter-free typing.")
+    dupes = {p for p in pos if pos.count(p) > 1}
+    if dupes:
+        die(f"same matrix position typed twice: {sorted(dupes)}. A key was pressed twice, or two keys share wiring.")
+
+    it = iter(pos)
+    keymap, layer = [], [["KC_NO"] * UNI_COLS for _ in range(UNI_ROWS)]
+    seen_mods = set()
+    for row in kle:
+        out = []
+        for k in row:
+            if isinstance(k, str):
+                r, c = next(it)
+                out.append(f"{r},{c}")
+                kc = legend_to_kc(k)
+                if kc in RIGHT_MODS:          # second Shift/Ctrl/Win/Alt is the right-hand one
+                    kc = RIGHT_MODS[kc] if kc in seen_mods else kc
+                    seen_mods.add(legend_to_kc(k))
+                layer[r][c] = kc
+            else:
+                out.append(k)
+        keymap.append(out)
+
+    vid, pid = UNI_VID, UNI_PID
+    name = a.name
+    via = {
+        "name": name, "vendorId": vid, "productId": pid,
+        "matrix": {"rows": UNI_ROWS, "cols": UNI_COLS},
+        "customKeycodes": [{"name": "POS", "title": "Type this key's matrix position", "shortName": "POS"}],
+        "keycodes": ["qmk_lighting"], "menus": [],
+        "layouts": {"keymap": keymap},
+    }
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    base = slug(name)
+    (out / f"{base}_via.json").write_text(json.dumps(via, indent=2) + "\n", encoding="utf-8")
+    # VIA "Save + Load" file: layer 0 from the legends, other layers transparent
+    flat = [kc for row in layer for kc in row]
+    saved = {
+        "name": name, "vendorProductId": (int(vid, 16) << 16) | int(pid, 16),
+        "macros": [""] * 16,
+        "layers": [flat] + [["KC_TRNS"] * len(flat) for _ in range(3)],
+        "encoders": [],
+    }
+    (out / f"{base}_keymap.layout.json").write_text(json.dumps(saved) + "\n", encoding="utf-8")
+    unmapped = sum(1 for k in legends if legend_to_kc(k) == "KC_NO")
+    print(f"VIA definition: {out / (base + '_via.json')}  ({len(legends)} keys)")
+    print(f"VIA keymap:     {out / (base + '_keymap.layout.json')}"
+          + (f"  ({unmapped} keys had no known legend, left as KC_NO)" if unmapped else ""))
+
+
 def cmd_make(a):
     home = qmk_home(a.qmk_home)
     maker, name = slug(a.maker), slug(a.name)
@@ -284,6 +635,26 @@ def main():
 
     s = sub.add_parser("pintest"); s.set_defaults(fn=cmd_pintest)
     s.add_argument("--maker", default="handwired")
+    s.add_argument("--out", default=".")
+
+    s = sub.add_parser("matrixtest", help="build matrix finder firmware"); s.set_defaults(fn=cmd_matrixtest)
+    s.add_argument("--maker", default="handwired")
+    s.add_argument("--pins", help="limit to these pins (default GP0..GP29)")
+    s.add_argument("--out", default=".")
+
+    s = sub.add_parser("matrixparse", help="turn matrix-test output into rows/cols"); s.set_defaults(fn=cmd_matrixparse)
+    s.add_argument("file", help="text file with the typed lines, or - for stdin")
+
+    s = sub.add_parser("universal", help="build the one-size-fits-all firmware"); s.set_defaults(fn=cmd_universal)
+    s.add_argument("--out", default=".")
+
+    s = sub.add_parser("layout", help="make a VIA definition for the universal firmware"); s.set_defaults(fn=cmd_layout)
+    s.add_argument("--name", required=True)
+    g = s.add_mutually_exclusive_group()
+    g.add_argument("--preset", help="60_ansi, 65_ansi, 75_ansi, tkl_ansi, full_ansi, numpad")
+    g.add_argument("--kle", help="keyboard-layout-editor.com JSON (Download JSON)")
+    g.add_argument("--grid", help="plain grid, e.g. 1x5 or 4x4")
+    s.add_argument("--positions", required=True, help="text file of '<row> <col>' lines typed by the universal firmware")
     s.add_argument("--out", default=".")
 
     s = sub.add_parser("make"); s.set_defaults(fn=cmd_make)
