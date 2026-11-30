@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>rp2040-via universal layout tool</title>
+<style>
+*{box-sizing:border-box}
+body{background:#000;color:#fff;font:15px/1.5 ui-monospace,Consolas,Menlo,monospace;margin:0;padding:24px;max-width:1100px}
+h1{font-size:20px;margin:0 0 4px}h2{font-size:15px;margin:28px 0 8px;border-bottom:1px solid #fff;padding-bottom:4px}
+a{color:#fff}.dim{color:#999}
+ol{padding-left:22px}li{margin-bottom:6px}
+.note{border:1px solid #888;padding:8px 12px;margin:16px 0}
+label{display:block;margin:8px 0 2px;color:#bbb}
+input,select,textarea,button{background:#000;color:#fff;border:1px solid #fff;border-radius:0;font:inherit;padding:6px 8px}
+textarea{width:100%;display:block}
+button{cursor:pointer}button:hover{background:#222}
+.row{display:flex;gap:16px;flex-wrap:wrap;align-items:flex-end}
+.ok{color:#3c3}.err{color:#f44}
+#status{margin:6px 0;min-height:1.5em}
+#prev{position:relative;border:1px solid #444;margin-top:8px;overflow:auto}
+.k{position:absolute;border:1px solid #fff;font-size:11px;line-height:1.15;padding:2px 3px;overflow:hidden;white-space:nowrap}
+.k b{display:block;font-weight:normal;color:#999;font-size:10px}
+.k.on{border-color:#3c3}
+</style></head><body>
+<h1>rp2040-via universal layout tool</h1>
+<div class="dim">Make a VIA definition for any RP2040 keyboard flashed with the universal firmware.</div>
+
+<h2>Steps</h2>
+<ol>
+<li>Download <b>rp2040via_universal.uf2</b> from the <a href="https://github.com/ladbeige/rp2040-via/releases/latest">latest GitHub release</a>. Hold BOOT and plug in, then drag the file onto the RPI-RP2 drive.</li>
+<li>Click the box below and press every key once: left to right, top to bottom.</li>
+<li>Pick your layout and download the JSON.</li>
+<li>In usevia.app (Chrome or Edge): Settings, then Show Design tab; Design, then Load the JSON; Authorize device; then set your keys in Configure. Keys show as POS until you set them.</li>
+</ol>
+<div class="note">Tested: pin detection on a 5-key pedal. Full keyboards not yet tested. Report issues on GitHub.</div>
+
+<h2>Layout</h2>
+<div class="row">
+<div><label for="src">Source</label><select id="src"><option value="preset">Preset</option><option value="kle">KLE JSON</option><option value="grid">Grid</option></select></div>
+<div id="g-preset"><label for="preset">Preset</label><select id="preset"></select></div>
+<div id="g-grid" hidden><label>Rows x Cols</label><input id="gr" type="number" min="1" value="1" style="width:70px"> x <input id="gc" type="number" min="1" value="5" style="width:70px"></div>
+<div><label for="name">Name</label><input id="name" value="My Keyboard"></div>
+</div>
+<div id="g-kle" hidden><label for="kle">KLE JSON (paste, or upload a Download JSON file)</label><textarea id="kle" rows="5" spellcheck="false"></textarea><input type="file" id="file" accept=".json,application/json"></div>
+
+<h2>Keys typed by your keyboard</h2>
+<label for="pos">Click here and press every key once (one "row col" line per key). You can also paste lines.</label>
+<textarea id="pos" rows="8" spellcheck="false" placeholder="13 30&#10;12 30&#10;..."></textarea>
+<div id="status"></div>
+<button id="dl" type="button">Download VIA JSON</button>
+
+<h2>Preview</h2>
+<div id="prev"></div>
+
+<script>
+/*CORE*/
+const UNI_VID="0x5250",UNI_PID="0x5649",UNI_ROWS=30,UNI_COLS=31;
+const PRESETS={"60_ansi":[["`","1","2","3","4","5","6","7","8","9","0","-","=",{"w":2},"Backspace"],[{"w":1.5},"Tab","Q","W","E","R","T","Y","U","I","O","P","[","]",{"w":1.5},"\\"],[{"w":1.75},"Caps","A","S","D","F","G","H","J","K","L",";","'",{"w":2.25},"Enter"],[{"w":2.25},"Shift","Z","X","C","V","B","N","M",",",".","/",{"w":2.75},"Shift"],[{"w":1.25},"Ctrl",{"w":1.25},"Win",{"w":1.25},"Alt",{"w":6.25},"Space",{"w":1.25},"Alt",{"w":1.25},"Win",{"w":1.25},"Menu",{"w":1.25},"Ctrl"]],"65_ansi":[["`","1","2","3","4","5","6","7","8","9","0","-","=",{"w":2},"Backspace","Del"],[{"w":1.5},"Tab","Q","W","E","R","T","Y","U","I","O","P","[","]",{"w":1.5},"\\","PgUp"],[{"w":1.75},"Caps","A","S","D","F","G","H","J","K","L",";","'",{"w":2.25},"Enter","PgDn"],[{"w":2.25},"Shift","Z","X","C","V","B","N","M",",",".","/",{"w":1.75},"Shift","Up","End"],[{"w":1.25},"Ctrl",{"w":1.25},"Win",{"w":1.25},"Alt",{"w":6.25},"Space","Alt","Fn","Ctrl","Left","Down","Right"]],"75_ansi":[["Esc","F1","F2","F3","F4","F5","F6","F7","F8","F9","F10","F11","F12","PrtSc","Ins","Del"],["`","1","2","3","4","5","6","7","8","9","0","-","=",{"w":2},"Backspace","PgUp"],[{"w":1.5},"Tab","Q","W","E","R","T","Y","U","I","O","P","[","]",{"w":1.5},"\\","PgDn"],[{"w":1.75},"Caps","A","S","D","F","G","H","J","K","L",";","'",{"w":2.25},"Enter","End"],[{"w":2.25},"Shift","Z","X","C","V","B","N","M",",",".","/",{"w":1.75},"Shift","Up"],[{"w":1.25},"Ctrl",{"w":1.25},"Win",{"w":1.25},"Alt",{"w":5.25},"Space","Alt","Fn","Menu","Ctrl","Left","Down","Right"]],"full_ansi":[["Esc",{"x":1},"F1","F2","F3","F4",{"x":0.5},"F5","F6","F7","F8",{"x":0.5},"F9","F10","F11","F12",{"x":0.25},"PrtSc","ScrLk","Pause"],[{"y":0.5},"`","1","2","3","4","5","6","7","8","9","0","-","=",{"w":2},"Backspace",{"x":0.25},"Ins","Home","PgUp",{"x":0.25},"NumLk","Num/","Num*","Num-"],[{"w":1.5},"Tab","Q","W","E","R","T","Y","U","I","O","P","[","]",{"w":1.5},"\\",{"x":0.25},"Del","End","PgDn",{"x":0.25},"Num7","Num8","Num9",{"h":2},"Num+"],[{"w":1.75},"Caps","A","S","D","F","G","H","J","K","L",";","'",{"w":2.25},"Enter",{"x":3.5},"Num4","Num5","Num6"],[{"w":2.25},"Shift","Z","X","C","V","B","N","M",",",".","/",{"w":2.75},"Shift",{"x":1.25},"Up",{"x":1.25},"Num1","Num2","Num3",{"h":2},"NumEnter"],[{"w":1.25},"Ctrl",{"w":1.25},"Win",{"w":1.25},"Alt",{"w":6.25},"Space",{"w":1.25},"Alt",{"w":1.25},"Win",{"w":1.25},"Menu",{"w":1.25},"Ctrl",{"x":0.25},"Left","Down","Right",{"x":0.25,"w":2},"Num0","Num."]],"numpad":[["NumLk","Num/","Num*","Num-"],["Num7","Num8","Num9",{"h":2},"Num+"],["Num4","Num5","Num6"],["Num1","Num2","Num3",{"h":2},"NumEnter"],[{"w":2},"Num0","Num."]],"tkl_ansi":[["Esc",{"x":1},"F1","F2","F3","F4",{"x":0.5},"F5","F6","F7","F8",{"x":0.5},"F9","F10","F11","F12",{"x":0.25},"PrtSc","ScrLk","Pause"],[{"y":0.5},"`","1","2","3","4","5","6","7","8","9","0","-","=",{"w":2},"Backspace",{"x":0.25},"Ins","Home","PgUp"],[{"w":1.5},"Tab","Q","W","E","R","T","Y","U","I","O","P","[","]",{"w":1.5},"\\",{"x":0.25},"Del","End","PgDn"],[{"w":1.75},"Caps","A","S","D","F","G","H","J","K","L",";","'",{"w":2.25},"Enter"],[{"w":2.25},"Shift","Z","X","C","V","B","N","M",",",".","/",{"w":2.75},"Shift",{"x":1.25},"Up"],[{"w":1.25},"Ctrl",{"w":1.25},"Win",{"w":1.25},"Alt",{"w":6.25},"Space",{"w":1.25},"Alt",{"w":1.25},"Win",{"w":1.25},"Menu",{"w":1.25},"Ctrl",{"x":0.25},"Left","Down","Right"]]};
+function loadKle(text){const d=JSON.parse(text);if(!Array.isArray(d))throw new Error("KLE JSON must be an array");return d.filter(r=>Array.isArray(r));}
+function gridKle(rows,cols){const o=[];for(let r=0;r<rows;r++){const a=[];for(let c=0;c<cols;c++)a.push(String(r*cols+c+1));o.push(a);}return o;}
+function slug(s){return (s||"").toLowerCase().replace(/[^a-z0-9]+/g,"_").replace(/^_+|_+$/g,"")||"keyboard";}
+function parsePositions(text){const p=[];for(const line of text.split(/\r?\n/)){const m=/^\s*(\d+)\s+(\d+)\s*$/.exec(line);if(m)p.push([+m[1],+m[2]]);}return p;}
+function countKeys(kle){let n=0;for(const row of kle)for(const k of row)if(typeof k==="string")n++;return n;}
+function buildVia(kle,pos,name){
+  const need=countKeys(kle);
+  if(pos.length!==need)throw new Error(`layout has ${need} keys but ${pos.length} position lines were typed. Press every key once, in order (left to right, top to bottom).`);
+  const seen=new Set(),dup=new Set();
+  for(const [r,c] of pos){const k=r+","+c;if(seen.has(k))dup.add(k);seen.add(k);}
+  if(dup.size)throw new Error("same matrix position typed twice: "+[...dup].join(" ; ")+". A key was pressed twice, or two keys share wiring.");
+  for(const [r,c] of pos)if(r>=UNI_ROWS||c>=UNI_COLS)throw new Error(`position ${r} ${c} is outside the ${UNI_ROWS}x${UNI_COLS} matrix`);
+  let i=0;const keymap=kle.map(row=>row.map(k=>{if(typeof k==="string"){const [r,c]=pos[i++];return r+","+c;}return k;}));
+  return {name,vendorId:UNI_VID,productId:UNI_PID,matrix:{rows:UNI_ROWS,cols:UNI_COLS},
+    customKeycodes:[{name:"POS",title:"Type this key's matrix position",shortName:"POS"}],
+    keycodes:["qmk_lighting"],menus:[],layouts:{keymap}};
+}
+function layoutBoxes(kle){
+  const boxes=[];let y=0;
+  for(const row of kle){
+    let x=0,w=1,h=1;
+    for(const k of row){
+      if(typeof k==="string"){boxes.push({x,y,w,h,legend:k});x+=w;w=1;h=1;}
+      else if(k&&typeof k==="object"){
+        if(typeof k.x==="number")x+=k.x;
+        if(typeof k.y==="number")y+=k.y;
+        if(typeof k.w==="number")w=k.w;
+        if(typeof k.h==="number")h=k.h;
+      }
+    }
+    y+=1;
+  }
+  return boxes;
+}
+/*ENDCORE*/
+if(typeof document!=="undefined"){
+const $=id=>document.getElementById(id);
+for(const n of Object.keys(PRESETS)){const o=document.createElement("option");o.value=n;o.textContent=n;$("preset").appendChild(o);}
+let kle=null;
+function getKle(){
+  const s=$("src").value;
+  if(s==="preset")return PRESETS[$("preset").value];
+  if(s==="grid"){const r=parseInt($("gr").value),c=parseInt($("gc").value);if(!(r>0&&c>0))throw new Error("grid needs rows and cols of at least 1");return gridKle(r,c);}
+  if(!$("kle").value.trim())throw new Error("paste or upload KLE JSON");
+  return loadKle($("kle").value);
+}
+function update(){
+  $("g-preset").hidden=$("src").value!=="preset";$("g-grid").hidden=$("src").value!=="grid";$("g-kle").hidden=$("src").value!=="kle";
+  const st=$("status");st.className="";kle=null;
+  try{kle=getKle();}catch(e){st.className="err";st.textContent="Layout error: "+e.message;render([]);return;}
+  const pos=parsePositions($("pos").value),need=countKeys(kle);
+  let msg=`${pos.length} keys captured, layout needs ${need}`,cls="";
+  const seen=new Set();let dup=null;
+  for(const [r,c] of pos){const k=r+","+c;if(seen.has(k)){dup=k;break;}seen.add(k);}
+  if(dup){msg+=` - duplicate position ${dup}`;cls="err";}
+  else if(pos.length>need){msg+=" - too many keys";cls="err";}
+  else if(pos.length===need&&need>0){msg+=" - ready";cls="ok";}
+  st.className=cls;st.textContent=msg;
+  render(pos);
+}
+function render(pos){
+  const p=$("prev");p.textContent="";if(!kle){p.style.height="0";return;}
+  const U=48,boxes=layoutBoxes(kle);let H=0;
+  boxes.forEach((b,i)=>{
+    const d=document.createElement("div");d.className="k"+(i<pos.length?" on":"");
+    d.style.left=b.x*U+"px";d.style.top=b.y*U+"px";d.style.width=(b.w*U-3)+"px";d.style.height=(b.h*U-3)+"px";
+    const l=document.createElement("span");l.textContent=b.legend.split("\n")[0];d.appendChild(l);
+    const m=document.createElement("b");m.textContent=i<pos.length?pos[i][0]+","+pos[i][1]:"";d.appendChild(m);
+    p.appendChild(d);H=Math.max(H,(b.y+b.h)*U);
+  });
+  p.style.height=(H+4)+"px";
+}
+["src","preset","gr","gc","kle","pos"].forEach(id=>$(id).addEventListener("input",update));
+$("file").addEventListener("change",async e=>{const f=e.target.files[0];if(f){$("kle").value=await f.text();update();}});
+$("dl").addEventListener("click",()=>{
+  const st=$("status");
+  try{
+    const k=getKle(),via=buildVia(k,parsePositions($("pos").value),$("name").value.trim()||"My Keyboard");
+    const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([JSON.stringify(via,null,2)+"\n"],{type:"application/json"}));
+    a.download=slug($("name").value)+"_via.json";document.body.appendChild(a);a.click();a.remove();
+    st.className="ok";st.textContent="Downloaded "+a.download;
+  }catch(e){st.className="err";st.textContent="Error: "+e.message;}
+});
+update();
+}
+</script></body></html>

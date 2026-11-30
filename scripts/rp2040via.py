@@ -512,6 +512,9 @@ def cmd_layout(a):
     print(f"VIA definition (Design tab): {out / (base + '_via.json')}  ({len(legends)} keys)"
           + (f"\n  {unmapped} keys had no known legend: they type their position until remapped" if unmapped else ""))
 
+    if a.json_only:
+        print("JSON only: flash the release rp2040via_universal.uf2 and set keys in VIA (they show as POS).")
+        return
     # Bake the legend keymap into a universal build: keys work as soon as it's flashed.
     # (VIA resets its stored keymap to these defaults whenever a new build is flashed.)
     home = qmk_home(a.qmk_home)
@@ -662,6 +665,7 @@ def main():
     g.add_argument("--kle", help="keyboard-layout-editor.com JSON (Download JSON)")
     g.add_argument("--grid", help="plain grid, e.g. 1x5 or 4x4")
     s.add_argument("--positions", required=True, help="text file of '<row> <col>' lines typed by the universal firmware")
+    s.add_argument("--json-only", action="store_true", help="only write the VIA JSON (no QMK needed)")
     s.add_argument("--out", default=".")
 
     s = sub.add_parser("make"); s.set_defaults(fn=cmd_make)
