@@ -2,6 +2,10 @@
 
 Flash one file, press your keys, remap in VIA. Works with any hand-wired RP2040 keyboard, macro pad or pedal. No QMK install, no pin config.
 
+![Pressing each key of a 5-key pedal fills in the layout page, then the VIA JSON is ready to download](docs/demo.gif)
+
+*A real 5-key pedal on the layout page: each key press types its position, and the preview fills in.*
+
 ## Quick start (no tools)
 
 1. Download `rp2040via_universal.uf2` from Releases (https://github.com/ladbeige/rp2040-via/releases/latest). Hold BOOT while plugging in the board, then drag the file onto the RPI-RP2 drive.
