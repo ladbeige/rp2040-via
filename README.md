@@ -15,7 +15,12 @@ Every pin is scanned against every other pin and against ground, so direct wirin
 
 ## Status
 
-The pin detection is tested on hardware (5-switch pedal on a Waveshare RP2040-Tiny). Full keyboards and the presets are not tested yet. Reports welcome via Issues.
+Tested end to end on a 5-switch foot pedal (Waveshare RP2040-Tiny):
+
+- Universal firmware: flashing, pin detection (all 5 switches found on the right pins), and making the VIA JSON on the layout page.
+- Per-board firmware (`pintest` + `make`): built, flashed, connected and remapped in VIA.
+
+Not tested yet: remapping in VIA on the universal firmware, full keyboards, and the 60–100% presets. Reports welcome via Issues.
 
 ## Advanced
 
