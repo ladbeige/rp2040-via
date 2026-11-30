@@ -507,19 +507,26 @@ def cmd_layout(a):
     out.mkdir(parents=True, exist_ok=True)
     base = slug(name)
     (out / f"{base}_via.json").write_text(json.dumps(via, indent=2) + "\n", encoding="utf-8")
-    # VIA "Save + Load" file: layer 0 from the legends, other layers transparent
-    flat = [kc for row in layer for kc in row]
-    saved = {
-        "name": name, "vendorProductId": (int(vid, 16) << 16) | int(pid, 16),
-        "macros": [""] * 16,
-        "layers": [flat] + [["KC_TRNS"] * len(flat) for _ in range(3)],
-        "encoders": [],
-    }
-    (out / f"{base}_keymap.layout.json").write_text(json.dumps(saved) + "\n", encoding="utf-8")
     unmapped = sum(1 for k in legends if legend_to_kc(k) == "KC_NO")
-    print(f"VIA definition: {out / (base + '_via.json')}  ({len(legends)} keys)")
-    print(f"VIA keymap:     {out / (base + '_keymap.layout.json')}"
-          + (f"  ({unmapped} keys had no known legend, left as KC_NO)" if unmapped else ""))
+    (out / f"{base}_keymap.layout.json").unlink(missing_ok=True)
+    print(f"VIA definition (Design tab): {out / (base + '_via.json')}  ({len(legends)} keys)"
+          + (f"\n  {unmapped} keys had no known legend: they type their position until remapped" if unmapped else ""))
+
+    # Bake the legend keymap into a universal build: keys work as soon as it's flashed.
+    # (VIA resets its stored keymap to these defaults whenever a new build is flashed.)
+    home = qmk_home(a.qmk_home)
+    d = home / "keyboards" / "rp2040via" / "universal"
+    if not (d / "matrix.c").exists():
+        cmd_universal(argparse.Namespace(qmk_home=a.qmk_home, out=a.out))
+    rows_txt = []
+    for r in range(UNI_ROWS):
+        rows_txt.append("        { " + ", ".join("POS" if k == "KC_NO" else k for k in layer[r]) + " }")
+    layer0 = "    [0] = {\n" + ",\n".join(rows_txt) + "\n    },"
+    km = UNI_KEYMAP_C.replace(
+        "    [0] = { [0 ... MATRIX_ROWS - 1] = { [0 ... MATRIX_COLS - 1] = POS } },", layer0)
+    write(d / "keymaps" / base / "keymap.c", km)
+    write(d / "keymaps" / base / "rules.mk", "VIA_ENABLE = yes\n")
+    compile_kb(home, "rp2040via/universal", base, out)
 
 
 def cmd_make(a):

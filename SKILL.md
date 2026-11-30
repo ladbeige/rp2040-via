@@ -31,7 +31,10 @@ One `.uf2` works on every RP2040 board. It scans every pin against every other p
    - `--grid 1x5` makes a plain macro pad or pedal layout.
 
    The key order in the layout must match the order the keys were pressed.
-4. In VIA, load `<name>_via.json` in the Design tab and authorize the device. Then on the **Configure → Save + Load** tab, click **Load** and pick `<name>_keymap.layout.json`. That sets every key from its legend (QWERTY, F-keys, nav, numpad). Fn becomes MO(1).
+   This writes `<name>_via.json` and builds `rp2040via_universal_<name>.uf2`, which has the keymap from the legends built in (QWERTY, F-keys, nav, numpad, and Fn becomes MO(1)). Keys with unknown legends keep typing their position.
+4. Flash `rp2040via_universal_<name>.uf2`. In VIA, load `<name>_via.json` in the **Design** tab and authorize the device. All further remapping happens in VIA.
+
+**Status:** the any-to-any scan is tested on hardware: a Waveshare RP2040-Tiny with 5 direct switches reported the correct pins. The built-in legend keymap and the 60–100% presets compile but haven't been tried on a real board yet. Tell the user that.
 
 Limits: GP23, GP24 and GP25 are skipped (Pico internals), and pins that read low at power-up are ignored. Use the per-board path below if a board needs those pins, encoders, RGB or a split.
 
